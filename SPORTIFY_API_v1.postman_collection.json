@@ -1,0 +1,295 @@
+{
+  "info": {
+    "_postman_id": "sportify-backend-v1",
+    "name": "SPORTIFY API v1",
+    "description": "Koleksi API resmi untuk Backend SPORTIFY - Platform Pemesanan Lapangan Olahraga (Laravel 13)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000/api/v1", "type": "string" },
+    { "key": "token_admin", "value": "", "type": "string" },
+    { "key": "token_petugas", "value": "", "type": "string" },
+    { "key": "token_penyewa", "value": "", "type": "string" },
+    { "key": "booking_id", "value": "1", "type": "string" },
+    { "key": "payment_id", "value": "1", "type": "string" },
+    { "key": "ticket_id", "value": "1", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "0. Health",
+      "item": [
+        {
+          "name": "Ping / Status",
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/ping"
+          }
+        }
+      ]
+    },
+    {
+      "name": "1. Authentication",
+      "item": [
+        {
+          "name": "Register Penyewa",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rudi Hartono\",\n  \"username\": \"rudih\",\n  \"email\": \"rudi@example.com\",\n  \"phone\": \"08123456789\",\n  \"password\": \"password123\",\n  \"password_confirmation\": \"password123\"\n}"
+            },
+            "url": "{{base_url}}/auth/register"
+          }
+        },
+        {
+          "name": "Login (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"login\": \"admin@sportify.test\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          }
+        },
+        {
+          "name": "Login (Petugas)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"login\": \"petugas1@sportify.test\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          }
+        },
+        {
+          "name": "Login (Penyewa)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"login\": \"penyewa1@sportify.test\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": "{{base_url}}/auth/login"
+          }
+        },
+        {
+          "name": "Current Authenticated User (Me)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/auth/me"
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/auth/logout"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Public Catalog & Schedules",
+      "item": [
+        {
+          "name": "List Categories",
+          "request": { "method": "GET", "url": "{{base_url}}/categories" }
+        },
+        {
+          "name": "List Fields (Catalog)",
+          "request": { "method": "GET", "url": "{{base_url}}/fields?category=&search=&sort=latest" }
+        },
+        {
+          "name": "Get Field Detail by Slug",
+          "request": { "method": "GET", "url": "{{base_url}}/fields/mini-soccer-arena-1" }
+        },
+        {
+          "name": "Get Field Availability",
+          "request": { "method": "GET", "url": "{{base_url}}/fields/1/availability?date=2026-12-05&duration=60" }
+        },
+        {
+          "name": "Get Monthly Calendar",
+          "request": { "method": "GET", "url": "{{base_url}}/fields/1/calendar?year=2026&month=12" }
+        }
+      ]
+    },
+    {
+      "name": "3. Penyewa Bookings & Payments",
+      "item": [
+        {
+          "name": "Create Booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token_penyewa}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"field_id\": 1,\n  \"booking_date\": \"2026-12-05\",\n  \"start_time\": \"19:00\",\n  \"duration\": 120,\n  \"notes\": \"Pertandingan persahabatan\"\n}"
+            },
+            "url": "{{base_url}}/bookings"
+          }
+        },
+        {
+          "name": "List Own Bookings",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/bookings"
+          }
+        },
+        {
+          "name": "Initiate Payment (QRIS)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token_penyewa}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"payment_method\": \"qris\"\n}"
+            },
+            "url": "{{base_url}}/bookings/{{booking_id}}/payments"
+          }
+        },
+        {
+          "name": "Check Payment Status",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/payments/{{payment_id}}/check-status"
+          }
+        },
+        {
+          "name": "List Own Tickets",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/tickets"
+          }
+        },
+        {
+          "name": "Get Ticket QR Data",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_penyewa}}" }],
+            "url": "{{base_url}}/tickets/{{ticket_id}}/qr"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Petugas Operations",
+      "item": [
+        {
+          "name": "Dashboard Summary",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_petugas}}" }],
+            "url": "{{base_url}}/petugas/dashboard/summary"
+          }
+        },
+        {
+          "name": "List Assigned Fields",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_petugas}}" }],
+            "url": "{{base_url}}/petugas/fields"
+          }
+        },
+        {
+          "name": "Validate Ticket QR",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token_petugas}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"TCK-XXXX\"\n}"
+            },
+            "url": "{{base_url}}/petugas/check-in/validate"
+          }
+        },
+        {
+          "name": "Confirm Ticket Check-in",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token_petugas}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"TCK-XXXX\"\n}"
+            },
+            "url": "{{base_url}}/petugas/check-in/confirm"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Admin Operations",
+      "item": [
+        {
+          "name": "Dashboard Summary",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_admin}}" }],
+            "url": "{{base_url}}/admin/dashboard/summary"
+          }
+        },
+        {
+          "name": "List Users",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_admin}}" }],
+            "url": "{{base_url}}/admin/users"
+          }
+        },
+        {
+          "name": "Create Staff Account",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token_admin}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Petugas Lapangan\",\n  \"username\": \"petugas3\",\n  \"email\": \"petugas3@sportify.test\",\n  \"password\": \"password123\",\n  \"assigned_field_ids\": [1, 2]\n}"
+            },
+            "url": "{{base_url}}/admin/staff"
+          }
+        },
+        {
+          "name": "Transactions Summary",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_admin}}" }],
+            "url": "{{base_url}}/admin/transactions/summary"
+          }
+        },
+        {
+          "name": "Audit Logs",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token_admin}}" }],
+            "url": "{{base_url}}/admin/audit-logs"
+          }
+        }
+      ]
+    }
+  ]
+}

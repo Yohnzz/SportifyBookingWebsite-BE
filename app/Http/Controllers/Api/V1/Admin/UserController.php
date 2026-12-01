@@ -3,108 +3,86 @@
 namespace App\Http\Controllers\Api\V1\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\UpdateUserRequest;
 use App\Http\Resources\UserResource;
 use App\Models\User;
-use App\Services\AuditLogService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class UserController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = User::with(['roles', 'assignedFields']);
-
-        if ($request->filled('search')) {
-            $search = $request->input('search');
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('username', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%")
-                    ->orWhere('phone', 'like', "%{$search}%");
-            });
-        }
+        $query = User::query();
 
         if ($request->filled('role')) {
-            $query->role($request->input('role'));
-        }
-
-        if ($request->filled('is_active')) {
-            $query->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN));
+            $query->where('role', $request->input('role'));
         }
 
         $perPage = min((int) $request->input('per_page', 15), 100);
-        $paginator = $query->latest()->paginate($perPage);
 
         return ApiResponse::paginated(
-            $paginator->through(fn ($user) => new UserResource($user)),
+            $query->latest()->paginate($perPage)->through(fn ($u) => new UserResource($u)),
             'Daftar pengguna berhasil diambil'
         );
     }
 
-    public function show(int $id): JsonResponse
+    /**
+     * Tambah pengguna baru (petugas atau penyewa) dari halaman admin.
+     */
+    public function store(Request $request): JsonResponse
     {
-        $user = User::with(['roles', 'assignedFields'])->findOrFail($id);
-
-        return ApiResponse::success(
-            new UserResource($user),
-            'Detail pengguna berhasil diambil'
-        );
-    }
-
-    public function update(UpdateUserRequest $request, int $id): JsonResponse
-    {
-        $user = User::findOrFail($id);
-
-        // Protect primary admin from demotion or deactivation
-        if ($user->hasRole('admin') && $user->id === 1 && $request->has('is_active') && ! $request->boolean('is_active')) {
-            return ApiResponse::error('Akun Admin utama tidak dapat dinonaktifkan.', 403);
-        }
-
-        $old = $user->only(['name', 'username', 'email', 'phone', 'is_active']);
-        $user->update($request->validated());
-
-        AuditLogService::log(
-            action: 'admin_updated_user',
-            entityType: 'User',
-            entityId: $user->id,
-            oldValues: $old,
-            newValues: $user->only(['name', 'username', 'email', 'phone', 'is_active'])
-        );
-
-        return ApiResponse::success(
-            new UserResource($user->load(['roles', 'assignedFields'])),
-            'Data pengguna berhasil diperbarui'
-        );
-    }
-
-    public function updateStatus(Request $request, int $id): JsonResponse
-    {
-        $request->validate([
-            'is_active' => ['required', 'boolean'],
+        $data = $request->validate([
+            'nama' => ['required', 'string', 'max:255'],
+            'role' => ['required', Rule::in(['petugas', 'penyewa'])],
+            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
+            'no_hp' => ['required', 'string', 'max:30'],
+            'username' => ['nullable', 'string', 'max:255', 'unique:users,username'],
+            'password' => ['nullable', 'string', 'min:6'],
         ]);
 
-        $user = User::findOrFail($id);
-
-        if ($user->hasRole('admin') && $user->id === 1 && ! $request->boolean('is_active')) {
-            return ApiResponse::error('Akun Admin utama tidak dapat dinonaktifkan.', 403);
+        $username = $data['username'] ?? null;
+        if (! $username) {
+            $base = Str::slug($data['nama'], '');
+            $username = $base !== '' ? $base : $data['role'];
+            $suffix = 1;
+            while (User::where('username', $username)->exists()) {
+                $username = $base.$suffix;
+                $suffix += 1;
+            }
         }
 
-        $user->is_active = $request->boolean('is_active');
-        $user->save();
+        $user = User::create([
+            'nama' => $data['nama'],
+            'username' => $username,
+            'email' => $data['email'],
+            'no_hp' => $data['no_hp'],
+            'password' => $data['password'] ?? Str::random(12),
+            'role' => $data['role'],
+            'is_active' => true,
+        ]);
 
-        AuditLogService::log(
-            action: 'admin_toggled_user_status',
-            entityType: 'User',
-            entityId: $user->id,
-            newValues: ['is_active' => $user->is_active]
-        );
+        return ApiResponse::success(new UserResource($user), 'Pengguna berhasil ditambahkan', 201);
+    }
 
-        return ApiResponse::success(
-            new UserResource($user),
-            'Status pengguna berhasil diperbarui'
-        );
+    public function show(int $id): JsonResponse
+    {
+        return ApiResponse::success(new UserResource(User::findOrFail($id)), 'Detail pengguna berhasil diambil');
+    }
+
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $user = User::findOrFail($id);
+        $data = $request->validate([
+            'nama' => ['sometimes', 'string', 'max:255'],
+            'role' => ['sometimes', 'in:penyewa,petugas,admin'],
+            'no_hp' => ['nullable', 'string', 'max:30'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+        $user->update($data);
+
+        return ApiResponse::success(new UserResource($user), 'Pengguna berhasil diperbarui');
     }
 }

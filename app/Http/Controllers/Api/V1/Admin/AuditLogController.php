@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Support\ApiResponse;
+use App\Support\ListQuery;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -12,14 +13,10 @@ class AuditLogController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = AuditLog::with('user');
+        $query = AuditLog::with(['user', 'booking.lapangan']);
 
-        if ($request->filled('action')) {
-            $query->where('action', 'like', "%{$request->input('action')}%");
-        }
-
-        if ($request->filled('entity_type')) {
-            $query->where('entity_type', $request->input('entity_type'));
+        if ($request->filled('aksi')) {
+            $query->where('aksi', $request->input('aksi'));
         }
 
         if ($request->filled('user_id')) {
@@ -27,11 +24,20 @@ class AuditLogController extends Controller
         }
 
         $perPage = min((int) $request->input('per_page', 20), 100);
-        $paginator = $query->latest()->paginate($perPage);
+
+        ListQuery::apply(
+            $request,
+            $query,
+            ['user' => ['users.nama', 'users.username']],
+            ['waktu' => 'audit_log.waktu', 'aksi' => 'audit_log.aksi'],
+            'audit_log.waktu',
+            'desc',
+            [['table' => 'users', 'first' => 'users.id', 'second' => 'audit_log.user_id']]
+        );
 
         return ApiResponse::paginated(
-            $paginator,
-            'Log audit aktivitas berhasil diambil'
+            $query->paginate($perPage),
+            'Log audit berhasil diambil'
         );
     }
 }

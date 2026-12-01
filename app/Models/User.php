@@ -4,26 +4,25 @@ namespace App\Models;
 
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
-use Illuminate\Database\Eloquent\Relations\BelongsToMany;
-use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
-use Spatie\Permission\Traits\HasRoles;
 
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasApiTokens, HasFactory, HasRoles, Notifiable;
+    use HasApiTokens, HasFactory, Notifiable;
+
+    protected $table = 'users';
 
     protected $fillable = [
-        'name',
+        'nama',
         'username',
-        'email',
-        'phone',
         'password',
+        'role',
+        'no_hp',
+        'email',
         'is_active',
-        'email_verified_at',
     ];
 
     protected $hidden = [
@@ -34,30 +33,18 @@ class User extends Authenticatable
     protected function casts(): array
     {
         return [
-            'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_active' => 'boolean',
         ];
     }
 
-    public function bookings(): HasMany
+    public function bookings()
     {
-        return $this->hasMany(Booking::class);
+        return $this->hasMany(Booking::class, 'user_id');
     }
 
-    public function assignedFields(): BelongsToMany
+    public function auditLogs()
     {
-        return $this->belongsToMany(Lapangan::class, 'staff_field_assignments', 'user_id', 'lapangan_id')
-            ->withTimestamps();
-    }
-
-    public function staffAssignments(): HasMany
-    {
-        return $this->hasMany(StaffFieldAssignment::class);
-    }
-
-    public function auditLogs(): HasMany
-    {
-        return $this->hasMany(AuditLog::class);
+        return $this->hasMany(AuditLog::class, 'user_id');
     }
 }

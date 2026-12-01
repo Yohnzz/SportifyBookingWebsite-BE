@@ -8,51 +8,38 @@ use Illuminate\Validation\ValidationException;
 
 class AuthService
 {
-    /**
-     * Register a new public Penyewa account.
-     */
     public function register(array $data): array
     {
         $user = User::create([
-            'name' => $data['name'],
+            'nama' => $data['nama'] ?? $data['name'],
             'username' => $data['username'],
-            'email' => $data['email'],
-            'phone' => $data['phone'] ?? null,
+            'email' => $data['email'] ?? null,
+            'no_hp' => $data['no_hp'] ?? $data['phone'] ?? null,
             'password' => Hash::make($data['password']),
+            'role' => 'penyewa',
             'is_active' => true,
         ]);
 
-        // Always assign 'penyewa' role automatically
-        $user->assignRole('penyewa');
+        AuditLogService::log('login', null, $user->id);
 
-        AuditLogService::log(
-            action: 'user_registered',
-            entityType: 'User',
-            entityId: $user->id,
-            newValues: ['name' => $user->name, 'username' => $user->username, 'email' => $user->email],
-            user: $user
-        );
-
-        $token = $user->createToken('auth_token')->plainTextToken;
-
-        return [
-            'user' => $user,
-            'token' => $token,
-        ];
+        return ['user' => $user, 'token' => $user->createToken('auth_token')->plainTextToken];
     }
 
-    /**
-     * Authenticate a user by username or email.
-     */
     public function login(string $login, string $password): array
     {
-        $user = User::where('email', $login)
-            ->orWhere('username', $login)
-            ->first();
+        $user = User::where('username', $login)->orWhere('email', $login)->first();
 
-        if (! $user || ! Hash::check($password, $user->password)) {
+        // Email / username tidak ditemukan
+        if (! $user) {
             throw ValidationException::withMessages([
-                'username' => ['Kredensial yang diberikan tidak cocok dengan data kami.'],
+                'username' => ['Email atau username tidak terdaftar.'],
+            ]);
+        }
+
+        // Password salah
+        if (! Hash::check($password, $user->password)) {
+            throw ValidationException::withMessages([
+                'password' => ['Password yang Anda masukkan salah.'],
             ]);
         }
 
@@ -62,76 +49,14 @@ class AuthService
             ]);
         }
 
-        AuditLogService::log(
-            action: 'user_login',
-            entityType: 'User',
-            entityId: $user->id,
-            user: $user
-        );
+        AuditLogService::log('login', null, $user->id);
 
-        $token = $user->createToken('auth_token')->plainTextToken;
-
-        return [
-            'user' => $user,
-            'token' => $token,
-        ];
+        return ['user' => $user, 'token' => $user->createToken('auth_token')->plainTextToken];
     }
 
-    /**
-     * Logout and revoke current token.
-     */
     public function logout(User $user): void
     {
         $user->currentAccessToken()?->delete();
-
-        AuditLogService::log(
-            action: 'user_logout',
-            entityType: 'User',
-            entityId: $user->id,
-            user: $user
-        );
-    }
-
-    /**
-     * Update user profile.
-     */
-    public function updateProfile(User $user, array $data): User
-    {
-        $old = $user->only(['name', 'username', 'email', 'phone']);
-
-        $user->update(array_filter([
-            'name' => $data['name'] ?? null,
-            'username' => $data['username'] ?? null,
-            'email' => $data['email'] ?? null,
-            'phone' => $data['phone'] ?? null,
-        ], fn ($val) => ! is_null($val)));
-
-        AuditLogService::log(
-            action: 'profile_updated',
-            entityType: 'User',
-            entityId: $user->id,
-            oldValues: $old,
-            newValues: $user->only(['name', 'username', 'email', 'phone']),
-            user: $user
-        );
-
-        return $user;
-    }
-
-    /**
-     * Change user password.
-     */
-    public function changePassword(User $user, string $newPassword): void
-    {
-        $user->update([
-            'password' => Hash::make($newPassword),
-        ]);
-
-        AuditLogService::log(
-            action: 'password_changed',
-            entityType: 'User',
-            entityId: $user->id,
-            user: $user
-        );
+        AuditLogService::log('logout', null, $user->id);
     }
 }

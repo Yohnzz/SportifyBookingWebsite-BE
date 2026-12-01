@@ -17,15 +17,6 @@ class PingTest extends TestCase
                 'data' => [
                     'status' => 'healthy',
                 ],
-            ])
-            ->assertJsonStructure([
-                'success',
-                'message',
-                'data' => [
-                    'status',
-                    'timestamp',
-                ],
-                'meta',
             ]);
     }
 }

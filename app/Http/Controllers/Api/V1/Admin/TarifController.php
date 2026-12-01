@@ -3,81 +3,68 @@
 namespace App\Http\Controllers\Api\V1\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\StoreTarifRequest;
-use App\Http\Requests\UpdateTarifRequest;
 use App\Http\Resources\TarifResource;
 use App\Models\Lapangan;
 use App\Models\Tarif;
-use App\Services\AuditLogService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 
 class TarifController extends Controller
 {
-    public function index(int $fieldId): JsonResponse
-    {
-        $field = Lapangan::findOrFail($fieldId);
-        $tarifs = $field->tarif()->latest()->get();
+    private const HARI = ['senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu', 'minggu'];
 
+    public function index(int $lapanganId): JsonResponse
+    {
         return ApiResponse::success(
-            TarifResource::collection($tarifs),
+            TarifResource::collection(Tarif::where('lapangan_id', $lapanganId)->get()),
             'Daftar tarif berhasil diambil'
         );
     }
 
-    public function store(StoreTarifRequest $request, int $fieldId): JsonResponse
+    /**
+     * Simpan tarif untuk beberapa hari sekaligus. Hari yang sudah punya tarif
+     * akan diperbarui, hari baru akan ditambahkan.
+     */
+    public function store(Request $request, int $lapanganId): JsonResponse
     {
-        $field = Lapangan::findOrFail($fieldId);
-        $data = $request->validated();
-        $data['lapangan_id'] = $field->id;
+        Lapangan::findOrFail($lapanganId);
 
-        $tarif = Tarif::create($data);
+        $data = $request->validate([
+            'hari' => ['required', 'array', 'min:1'],
+            'hari.*' => ['in:'.implode(',', self::HARI)],
+            'harga_per_jam' => ['required', 'numeric', 'min:0'],
+        ]);
 
-        AuditLogService::log(
-            action: 'tarif_created',
-            entityType: 'Tarif',
-            entityId: $tarif->id,
-            newValues: $tarif->toArray()
-        );
+        foreach (array_unique($data['hari']) as $hari) {
+            Tarif::updateOrCreate(
+                ['lapangan_id' => $lapanganId, 'hari' => $hari],
+                ['harga_per_jam' => $data['harga_per_jam']]
+            );
+        }
 
         return ApiResponse::success(
-            new TarifResource($tarif),
-            'Tarif berhasil ditambahkan',
+            TarifResource::collection(Tarif::where('lapangan_id', $lapanganId)->get()),
+            'Tarif berhasil disimpan',
             201
         );
     }
 
-    public function update(UpdateTarifRequest $request, int $id): JsonResponse
+    public function update(Request $request, int $id): JsonResponse
     {
         $tarif = Tarif::findOrFail($id);
-        $old = $tarif->toArray();
-        $tarif->update($request->validated());
+        $data = $request->validate([
+            'hari' => ['sometimes', 'in:'.implode(',', self::HARI)],
+            'harga_per_jam' => ['sometimes', 'numeric', 'min:0'],
+        ]);
+        $tarif->update($data);
 
-        AuditLogService::log(
-            action: 'tarif_updated',
-            entityType: 'Tarif',
-            entityId: $tarif->id,
-            oldValues: $old,
-            newValues: $tarif->toArray()
-        );
-
-        return ApiResponse::success(
-            new TarifResource($tarif),
-            'Tarif berhasil diperbarui'
-        );
+        return ApiResponse::success(new TarifResource($tarif), 'Tarif berhasil diperbarui');
     }
 
     public function destroy(int $id): JsonResponse
     {
-        $tarif = Tarif::findOrFail($id);
-        $fieldId = $tarif->lapangan_id;
-        $tarif->delete();
-
-        AuditLogService::log(
-            action: 'tarif_deleted',
-            entityType: 'Tarif',
-            entityId: $id
-        );
+        Tarif::findOrFail($id)->delete();
 
         return ApiResponse::success(null, 'Tarif berhasil dihapus');
     }

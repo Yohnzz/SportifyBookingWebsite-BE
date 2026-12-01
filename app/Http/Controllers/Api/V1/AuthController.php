@@ -3,26 +3,27 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
-use App\Http\Requests\ForgotPasswordRequest;
-use App\Http\Requests\LoginRequest;
-use App\Http\Requests\RegisterRequest;
-use App\Http\Requests\ResetPasswordRequest;
 use App\Http\Resources\UserResource;
-use App\Models\User;
 use App\Services\AuthService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Password;
-use Illuminate\Support\Str;
 
 class AuthController extends Controller
 {
     public function __construct(protected AuthService $authService) {}
 
-    public function register(RegisterRequest $request): JsonResponse
+    public function register(Request $request): JsonResponse
     {
-        $result = $this->authService->register($request->validated());
+        $data = $request->validate([
+            'nama' => ['required', 'string', 'max:255'],
+            'username' => ['required', 'string', 'unique:users,username'],
+            'email' => ['nullable', 'email', 'unique:users,email'],
+            'no_hp' => ['nullable', 'string', 'max:30'],
+            'password' => ['required', 'string', 'min:6', 'confirmed'],
+        ]);
+
+        $result = $this->authService->register($data);
 
         return ApiResponse::success([
             'user' => new UserResource($result['user']),
@@ -30,10 +31,14 @@ class AuthController extends Controller
         ], 'Registrasi berhasil', 201);
     }
 
-    public function login(LoginRequest $request): JsonResponse
+    public function login(Request $request): JsonResponse
     {
-        $login = $request->input('username') ?? $request->input('login');
-        $result = $this->authService->login($login, $request->input('password'));
+        $data = $request->validate([
+            'username' => ['required', 'string'],
+            'password' => ['required', 'string'],
+        ]);
+
+        $result = $this->authService->login($data['username'], $data['password']);
 
         return ApiResponse::success([
             'user' => new UserResource($result['user']),
@@ -50,40 +55,6 @@ class AuthController extends Controller
 
     public function me(Request $request): JsonResponse
     {
-        return ApiResponse::success(
-            new UserResource($request->user()->load(['roles', 'assignedFields'])),
-            'Data user berhasil diambil'
-        );
-    }
-
-    public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
-    {
-        // Generate password reset token
-        $user = User::where('email', $request->email)->first();
-        $token = Password::broker()->createToken($user);
-
-        return ApiResponse::success([
-            'reset_token' => $token,
-            'email' => $user->email,
-        ], 'Token reset password berhasil dibuat.');
-    }
-
-    public function resetPassword(ResetPasswordRequest $request): JsonResponse
-    {
-        $status = Password::broker()->reset(
-            $request->only('email', 'password', 'password_confirmation', 'token'),
-            function (User $user, string $password) {
-                $user->forceFill([
-                    'password' => bcrypt($password),
-                    'remember_token' => Str::random(60),
-                ])->save();
-            }
-        );
-
-        if ($status === Password::PASSWORD_RESET) {
-            return ApiResponse::success(null, 'Password berhasil direset.');
-        }
-
-        return ApiResponse::error(__($status), 400);
+        return ApiResponse::success(new UserResource($request->user()), 'Data user berhasil diambil');
     }
 }

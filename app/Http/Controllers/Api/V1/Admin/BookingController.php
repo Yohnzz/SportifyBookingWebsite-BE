@@ -2,82 +2,52 @@
 
 namespace App\Http\Controllers\Api\V1\Admin;
 
-use App\Enums\BookingStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\BookingResource;
 use App\Models\Booking;
-use App\Services\AuditLogService;
 use App\Support\ApiResponse;
+use App\Support\ListQuery;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rules\Enum;
 
 class BookingController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $query = Booking::with(['user', 'lapangan.jenisLapangan', 'slots', 'latestPayment', 'ticket']);
+        // Pilih kolom booking eksplisit: join ke lapangan/users juga punya kolom
+        // `status`, sehingga SELECT * akan menimpa booking.status.
+        $query = Booking::query()->select('booking.*')->with(['lapangan.jenis', 'user']);
 
         if ($request->filled('status')) {
-            $query->where('status', $request->input('status'));
-        }
-
-        if ($request->filled('lapangan_id')) {
-            $query->where('lapangan_id', $request->input('lapangan_id'));
-        }
-
-        if ($request->filled('date')) {
-            $query->where('booking_date', $request->input('date'));
-        }
-
-        if ($request->filled('search')) {
-            $search = $request->input('search');
-            $query->where(function ($q) use ($search) {
-                $q->where('booking_code', 'like', "%{$search}%")
-                    ->orWhereHas('user', fn ($u) => $u->where('name', 'like', "%{$search}%")->orWhere('email', 'like', "%{$search}%"))
-                    ->orWhereHas('lapangan', fn ($f) => $f->where('name', 'like', "%{$search}%"));
-            });
+            $query->where('booking.status', $request->input('status'));
         }
 
         $perPage = min((int) $request->input('per_page', 15), 100);
-        $paginator = $query->latest()->paginate($perPage);
+
+        ListQuery::apply(
+            $request,
+            $query,
+            ['kode' => ['booking.kode_booking'], 'lapangan' => ['lapangan.nama'], 'penyewa' => ['users.nama', 'users.username']],
+            ['tanggal' => 'booking.tanggal', 'jam_mulai' => 'booking.jam_mulai', 'total_biaya' => 'booking.total_biaya', 'status' => 'booking.status'],
+            'booking.tanggal',
+            'desc',
+            [
+                ['table' => 'lapangan', 'first' => 'lapangan.id', 'second' => 'booking.lapangan_id'],
+                ['table' => 'users', 'first' => 'users.id', 'second' => 'booking.user_id'],
+            ]
+        );
 
         return ApiResponse::paginated(
-            $paginator->through(fn ($b) => new BookingResource($b)),
-            'Seluruh data booking perusahaan berhasil diambil'
+            $query->paginate($perPage)->through(fn ($b) => new BookingResource($b)),
+            'Daftar seluruh booking berhasil diambil'
         );
     }
 
     public function show(int $id): JsonResponse
     {
-        $booking = Booking::with(['user', 'lapangan.jenisLapangan', 'slots', 'payments', 'ticket', 'cancellation'])->findOrFail($id);
-
         return ApiResponse::success(
-            new BookingResource($booking),
+            new BookingResource(Booking::with(['lapangan.jenis', 'user'])->findOrFail($id)),
             'Detail booking berhasil diambil'
-        );
-    }
-
-    public function updateStatus(Request $request, int $id): JsonResponse
-    {
-        $request->validate(['status' => ['required', new Enum(BookingStatus::class)]]);
-
-        $booking = Booking::findOrFail($id);
-        $old = $booking->status->value;
-        $booking->status = $request->input('status');
-        $booking->save();
-
-        AuditLogService::log(
-            action: 'admin_updated_booking_status',
-            entityType: 'Booking',
-            entityId: $booking->id,
-            oldValues: ['status' => $old],
-            newValues: ['status' => $booking->status->value]
-        );
-
-        return ApiResponse::success(
-            new BookingResource($booking->load(['user', 'lapangan'])),
-            'Status booking berhasil diperbarui'
         );
     }
 }

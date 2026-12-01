@@ -2,78 +2,72 @@
 
 namespace App\Models;
 
-use App\Enums\BookingStatus;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Booking extends Model
 {
-    use HasFactory;
+    protected $table = 'booking';
 
     protected $fillable = [
-        'booking_code',
         'user_id',
         'lapangan_id',
-        'booking_date',
-        'start_time',
-        'end_time',
-        'duration',
-        'subtotal',
-        'discount_amount',
-        'total_amount',
+        'tanggal',
+        'jam_mulai',
+        'jam_selesai',
+        'durasi_jam',
+        'total_biaya',
         'status',
-        'payment_deadline',
-        'notes',
+        'metode_pembayaran',
+        'kode_booking',
+        'kode_tiket',
+        'disetujui_pada',
+        'disetujui_oleh',
+        'alasan_pembatalan',
+        'bukti_pembayaran',
+        'batas_pembayaran',
     ];
 
     protected function casts(): array
     {
         return [
-            'booking_date' => 'date',
-            'duration' => 'integer',
-            'subtotal' => 'decimal:2',
-            'discount_amount' => 'decimal:2',
-            'total_amount' => 'decimal:2',
-            'status' => BookingStatus::class,
-            'payment_deadline' => 'datetime',
+            'tanggal' => 'date',
+            'durasi_jam' => 'integer',
+            'total_biaya' => 'decimal:2',
+            'batas_pembayaran' => 'datetime',
+            'disetujui_pada' => 'datetime',
         ];
+    }
+
+    /**
+     * Tiket hanya sah setelah petugas menyetujui pembayaran tunai.
+     */
+    public function punyaTiket(): bool
+    {
+        return in_array($this->status, ['dibayar', 'selesai'], true) && $this->kode_tiket !== null;
     }
 
     public function user(): BelongsTo
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class, 'user_id');
     }
 
     public function lapangan(): BelongsTo
     {
-        return $this->belongsTo(Lapangan::class);
+        return $this->belongsTo(Lapangan::class, 'lapangan_id');
     }
 
-    public function slots(): HasMany
+    /**
+     * Petugas yang menyetujui pembayaran tunai.
+     */
+    public function penyetuju(): BelongsTo
     {
-        return $this->hasMany(BookingSlot::class);
+        return $this->belongsTo(User::class, 'disetujui_oleh');
     }
 
-    public function payments(): HasMany
+    public function auditLogs(): HasMany
     {
-        return $this->hasMany(Payment::class);
-    }
-
-    public function latestPayment(): HasOne
-    {
-        return $this->hasOne(Payment::class)->latestOfMany();
-    }
-
-    public function ticket(): HasOne
-    {
-        return $this->hasOne(Ticket::class);
-    }
-
-    public function cancellation(): HasOne
-    {
-        return $this->hasOne(BookingCancellation::class);
+        return $this->hasMany(AuditLog::class, 'booking_id');
     }
 }

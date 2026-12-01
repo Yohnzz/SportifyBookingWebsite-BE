@@ -2,14 +2,7 @@
 
 namespace App\Services;
 
-use App\Enums\BookingStatus;
-use App\Enums\LapanganStatus;
-use App\Enums\PaymentStatus;
-use App\Enums\SlotStatus;
-use App\Models\BlockedSchedule;
 use App\Models\Booking;
-use App\Models\BookingCancellation;
-use App\Models\BookingSlot;
 use App\Models\Lapangan;
 use App\Models\User;
 use Carbon\Carbon;
@@ -20,194 +13,164 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class BookingService
 {
-    public function __construct(protected PricingService $pricingService) {}
-
-    /**
-     * Create a new booking with temporary hold and double booking prevention.
-     */
     public function createBooking(User $user, array $data): Booking
     {
-        $lapangan = Lapangan::findOrFail($data['field_id']);
+        return $this->createBookingRecord($user, $data, $user);
+    }
 
-        if ($lapangan->status !== LapanganStatus::Active) {
-            throw new InvalidArgumentException('Lapangan tidak aktif dan tidak dapat dipesan.');
-        }
+    /**
+     * @param  User  $pemesan  pemilik booking (tercatat pada user_id)
+     * @param  User  $pelaku  pengguna yang menjalankan aksi (untuk audit log)
+     */
+    private function createBookingRecord(User $pemesan, array $data, User $pelaku): Booking
+    {
+        $lapangan = Lapangan::findOrFail($data['lapangan_id'] ?? $data['field_id']);
+        $tanggal = Carbon::parse($data['tanggal'] ?? $data['booking_date'])->toDateString();
+        $jamMulai = Carbon::parse("{$tanggal} ".($data['jam_mulai'] ?? $data['start_time']))->format('H:i:s');
+        $durasiJam = (int) ($data['durasi_jam'] ?? $data['duration']);
+        $jamSelesai = Carbon::parse("{$tanggal} {$jamMulai}")->addHours($durasiJam)->format('H:i:s');
 
-        $bookingDate = Carbon::parse($data['booking_date'])->toDateString();
-        $startTime = Carbon::parse("{$bookingDate} {$data['start_time']}")->format('H:i:s');
-        $duration = (int) $data['duration'];
-        $endTime = Carbon::parse("{$bookingDate} {$startTime}")->addMinutes($duration)->format('H:i:s');
-
-        // Check if booking is in the past
-        $startDateTime = Carbon::parse("{$bookingDate} {$startTime}");
-        if ($startDateTime->isPast()) {
+        if (Carbon::parse("{$tanggal} {$jamMulai}")->isPast()) {
             throw new InvalidArgumentException('Waktu pemesanan tidak boleh di masa lalu.');
         }
 
-        // Check operating hours
-        if ($startTime < $lapangan->opening_time || $endTime > $lapangan->closing_time) {
-            throw new InvalidArgumentException("Pemesanan harus dalam jam operasional lapangan ({$lapangan->opening_time} - {$lapangan->closing_time}).");
+        if ($jamMulai < $lapangan->jam_buka || $jamSelesai > $lapangan->jam_tutup) {
+            throw new InvalidArgumentException('Pemesanan harus dalam jam operasional lapangan.');
         }
 
-        // Calculate pricing
-        $pricing = $this->pricingService->calculate($lapangan, $bookingDate, $startTime, $endTime);
+        $harga = $this->pricing->calculate($lapangan, $tanggal, $jamMulai, $jamSelesai);
 
-        // Atomic double booking check and reservation inside transaction
-        return DB::transaction(function () use ($user, $lapangan, $bookingDate, $startTime, $endTime, $duration, $pricing, $data) {
-            // First release any expired bookings to free up slots
-            $this->releaseExpiredBookings();
-
-            // Lock conflicting blocked schedules
-            $hasBlocked = BlockedSchedule::where('lapangan_id', $lapangan->id)
-                ->whereDate('block_date', $bookingDate)
-                ->where('status', 'active')
-                ->where(function ($q) use ($startTime, $endTime) {
-                    $q->where('start_time', '<', $endTime)
-                        ->where('end_time', '>', $startTime);
-                })
-                ->lockForUpdate()
-                ->exists();
-
-            if ($hasBlocked) {
-                throw new ConflictHttpException('Slot waktu yang dipilih telah diblokir untuk pemeliharaan/acara.');
-            }
-
-            // Lock conflicting active booking slots
-            $conflictingSlot = BookingSlot::with('booking')
-                ->where('lapangan_id', $lapangan->id)
-                ->whereDate('slot_date', $bookingDate)
-                ->where(function ($q) use ($startTime, $endTime) {
-                    $q->where('start_time', '<', $endTime)
-                        ->where('end_time', '>', $startTime);
-                })
-                ->whereHas('booking', function ($q) {
-                    $q->whereIn('status', [
-                        BookingStatus::PendingPayment,
-                        BookingStatus::Paid,
-                        BookingStatus::Confirmed,
-                    ]);
-                })
-                ->lockForUpdate()
-                ->first();
-
-            if ($conflictingSlot) {
-                throw new ConflictHttpException('Slot waktu yang Anda pilih sudah terisi atau sedang ditahan oleh penyewa lain.');
-            }
-
-            // Generate unique booking code
-            $code = 'SP-'.Carbon::now()->format('ymd').'-'.strtoupper(Str::random(4));
+        return DB::transaction(function () use ($pemesan, $pelaku, $lapangan, $tanggal, $jamMulai, $jamSelesai, $durasiJam, $harga) {
+            $this->assertSlotAvailable($lapangan->id, $tanggal, $jamMulai, $jamSelesai);
 
             $booking = Booking::create([
-                'booking_code' => $code,
-                'user_id' => $user->id,
+                'kode_booking' => 'SP-'.Carbon::now()->format('ymd').'-'.strtoupper(Str::random(4)),
+                'user_id' => $pemesan->id,
                 'lapangan_id' => $lapangan->id,
-                'booking_date' => $bookingDate,
-                'start_time' => $startTime,
-                'end_time' => $endTime,
-                'duration' => $duration,
-                'subtotal' => $pricing['subtotal'],
-                'discount_amount' => 0,
-                'total_amount' => $pricing['total'],
-                'status' => BookingStatus::PendingPayment,
-                'payment_deadline' => Carbon::now()->addMinutes(15),
-                'notes' => $data['notes'] ?? null,
+                'tanggal' => $tanggal,
+                'jam_mulai' => $jamMulai,
+                'jam_selesai' => $jamSelesai,
+                'durasi_jam' => $durasiJam,
+                'total_biaya' => $harga['total'],
+                // Pembayaran hanya tunai: booking menunggu persetujuan petugas,
+                // bukan menunggu transfer/QRIS. Tidak ada batas pembayaran.
+                'status' => 'menunggu_persetujuan',
+                'metode_pembayaran' => 'cash',
+                'batas_pembayaran' => null,
             ]);
 
-            // Create held booking slot
-            BookingSlot::create([
-                'booking_id' => $booking->id,
-                'lapangan_id' => $lapangan->id,
-                'slot_date' => $bookingDate,
-                'start_time' => $startTime,
-                'end_time' => $endTime,
-                'status' => SlotStatus::Held,
-            ]);
-
-            AuditLogService::log(
-                action: 'booking_created',
-                entityType: 'Booking',
-                entityId: $booking->id,
-                newValues: ['code' => $booking->booking_code, 'total' => $booking->total_amount],
-                user: $user
-            );
+            AuditLogService::log('booking', $booking->id, $pelaku->id);
 
             return $booking;
         });
     }
 
     /**
-     * Cancel a booking.
+     * Petugas membuat booking atas nama penyewa.
      */
-    public function cancelBooking(Booking $booking, User $user, string $reason): Booking
+    public function createBookingForPenyewa(User $staff, User $penyewa, array $data): Booking
     {
-        if (in_array($booking->status, [BookingStatus::Cancelled, BookingStatus::Expired, BookingStatus::Completed])) {
-            throw new InvalidArgumentException("Booking tidak dapat dibatalkan karena status saat ini adalah {$booking->status->value}.");
+        if ($penyewa->role !== 'penyewa') {
+            throw new InvalidArgumentException('Booking hanya dapat dibuat atas nama pengguna dengan role penyewa.');
         }
 
-        return DB::transaction(function () use ($booking, $user, $reason) {
-            $isPaid = in_array($booking->status, [BookingStatus::Paid, BookingStatus::Confirmed]);
-
-            // Release booking slots
-            BookingSlot::where('booking_id', $booking->id)->delete();
-
-            $newStatus = $isPaid ? BookingStatus::RefundPending : BookingStatus::Cancelled;
-            $booking->status = $newStatus;
-            $booking->save();
-
-            BookingCancellation::create([
-                'booking_id' => $booking->id,
-                'cancelled_by' => $user->id,
-                'reason' => $reason,
-                'cancellation_status' => $isPaid ? 'pending' : 'completed',
-                'refund_amount' => $isPaid ? $booking->total_amount : 0,
-                'cancelled_at' => now(),
-            ]);
-
-            AuditLogService::log(
-                action: 'booking_cancelled',
-                entityType: 'Booking',
-                entityId: $booking->id,
-                newValues: ['status' => $newStatus->value, 'reason' => $reason],
-                user: $user
-            );
-
-            return $booking;
-        });
+        return $this->createBookingRecord($penyewa, $data, $staff);
     }
 
     /**
-     * Release all expired pending bookings and their slots.
+     * Petugas menyetujui pembayaran tunai. Setelah disetujui, tiket diterbitkan.
+     */
+    public function approvePayment(Booking $booking, User $staff): Booking
+    {
+        if ($booking->status !== 'menunggu_persetujuan') {
+            throw new InvalidArgumentException('Hanya booking yang menunggu persetujuan yang dapat disetujui.');
+        }
+
+        $booking->status = 'dibayar';
+        $booking->metode_pembayaran = 'cash';
+        $booking->disetujui_pada = Carbon::now();
+        $booking->disetujui_oleh = $staff->id;
+        $booking->kode_tiket = 'TIK-'.strtoupper(Str::random(8));
+        $booking->save();
+
+        AuditLogService::log('setujui', $booking->id, $staff->id);
+
+        return $booking;
+    }
+
+    /**
+     * Nama metode lama untuk kompatibilitas kode/test lama.
+     */
+    public function confirmPayment(Booking $booking, User $staff): Booking
+    {
+        return $this->approvePayment($booking, $staff);
+    }
+
+    public function cancelBooking(Booking $booking, User $user, string $alasan): Booking
+    {
+        if (! in_array($booking->status, ['menunggu_persetujuan', 'menunggu_pembayaran'], true)) {
+            throw new InvalidArgumentException('Booking hanya dapat dibatalkan sebelum disetujui petugas.');
+        }
+
+        $booking->status = 'dibatalkan';
+        $booking->alasan_pembatalan = $alasan;
+        $booking->save();
+
+        AuditLogService::log('batal', $booking->id, $user->id);
+
+        return $booking;
+    }
+
+    public function completeBooking(Booking $booking, User $staff): Booking
+    {
+        if ($booking->status !== 'dibayar') {
+            throw new InvalidArgumentException('Hanya booking dibayar yang dapat ditandai selesai.');
+        }
+
+        $booking->status = 'selesai';
+        $booking->save();
+
+        return $booking;
+    }
+
+    /**
+     * Batalkan booking yang melewati batas pembayaran dan masih menunggu pembayaran,
+     * sehingga slot yang ditahannya kembali tersedia.
+     *
+     * @return int jumlah booking yang dilepas
      */
     public function releaseExpiredBookings(): int
     {
-        $expiredBookings = Booking::where('status', BookingStatus::PendingPayment)
-            ->where('payment_deadline', '<=', now())
+        $kadaluarsa = Booking::where('status', 'menunggu_persetujuan')
+            ->whereNotNull('batas_pembayaran')
+            ->where('batas_pembayaran', '<', now())
             ->get();
 
-        $count = 0;
-        foreach ($expiredBookings as $booking) {
-            DB::transaction(function () use ($booking) {
-                $booking->status = BookingStatus::Expired;
-                $booking->save();
+        foreach ($kadaluarsa as $booking) {
+            $booking->status = 'dibatalkan';
+            $booking->alasan_pembatalan = 'Dibatalkan otomatis karena melewati batas pembayaran.';
+            $booking->save();
 
-                // Release slots
-                BookingSlot::where('booking_id', $booking->id)->delete();
-
-                // Expire pending payments if any
-                $booking->payments()->where('status', PaymentStatus::Pending)->update([
-                    'status' => PaymentStatus::Expired,
-                ]);
-
-                AuditLogService::log(
-                    action: 'booking_expired',
-                    entityType: 'Booking',
-                    entityId: $booking->id,
-                    newValues: ['status' => 'expired']
-                );
-            });
-            $count++;
+            AuditLogService::log('batal', $booking->id, $booking->user_id);
         }
 
-        return $count;
+        return $kadaluarsa->count();
     }
+
+    private function assertSlotAvailable(int $lapanganId, string $tanggal, string $jamMulai, string $jamSelesai): void
+    {
+        $bentrok = Booking::where('lapangan_id', $lapanganId)
+            ->whereDate('tanggal', $tanggal)
+            ->whereIn('status', ['menunggu_persetujuan', 'menunggu_pembayaran', 'dibayar'])
+            ->where('jam_mulai', '<', $jamSelesai)
+            ->where('jam_selesai', '>', $jamMulai)
+            ->lockForUpdate()
+            ->exists();
+
+        if ($bentrok) {
+            throw new ConflictHttpException('Jadwal pada lapangan dan jam tersebut sudah terisi.');
+        }
+    }
+
+    public function __construct(protected PricingService $pricing) {}
 }

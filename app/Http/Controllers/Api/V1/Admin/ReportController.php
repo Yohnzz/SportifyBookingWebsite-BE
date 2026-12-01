@@ -2,80 +2,91 @@
 
 namespace App\Http\Controllers\Api\V1\Admin;
 
-use App\Enums\BookingStatus;
-use App\Enums\PaymentStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Booking;
-use App\Models\Lapangan;
-use App\Models\Payment;
+use App\Services\AuditLogService;
 use App\Support\ApiResponse;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 class ReportController extends Controller
 {
+    /** Status yang dihitung sebagai pendapatan nyata. */
+    private const STATUS_PENDAPATAN = ['dibayar', 'selesai'];
+
+    private function query(Request $request)
+    {
+        $query = Booking::with(['lapangan.jenis', 'user'])
+            ->whereIn('booking.status', self::STATUS_PENDAPATAN);
+
+        if ($request->filled('start_date')) {
+            $query->where('booking.tanggal', '>=', $request->input('start_date'));
+        }
+        if ($request->filled('end_date')) {
+            $query->where('booking.tanggal', '<=', $request->input('end_date'));
+        }
+        if ($request->filled('lapangan_id')) {
+            $query->where('booking.lapangan_id', $request->input('lapangan_id'));
+        }
+
+        return $query->orderBy('booking.tanggal')->get();
+    }
+
     public function revenue(Request $request): JsonResponse
     {
-        $query = Payment::with('booking.lapangan')
-            ->where('status', PaymentStatus::Paid);
+        $bookings = $this->query($request);
 
-        if ($request->filled('start_date')) {
-            $query->whereDate('paid_at', '>=', $request->input('start_date'));
-        }
-        if ($request->filled('end_date')) {
-            $query->whereDate('paid_at', '<=', $request->input('end_date'));
-        }
-        if ($request->filled('field_id')) {
-            $query->whereHas('booking', fn ($b) => $b->where('lapangan_id', $request->input('field_id')));
-        }
-
-        $payments = $query->latest('paid_at')->get();
-        $totalRevenue = (float) $payments->sum('amount');
+        $perField = $bookings->groupBy('lapangan_id')->map(fn ($items, $id) => [
+            'lapangan_id' => $id,
+            'nama_lapangan' => $items->first()->lapangan?->nama ?? '-',
+            'total_transaksi' => $items->count(),
+            'total_pendapatan' => (float) $items->sum('total_biaya'),
+        ])->sortByDesc('total_pendapatan')->values();
 
         return ApiResponse::success([
-            'total_revenue' => $totalRevenue,
-            'total_transactions' => $payments->count(),
-            'transactions' => $payments,
-        ], 'Laporan pendapatan berhasil diambil');
+            'total_pendapatan' => (float) $bookings->sum('total_biaya'),
+            'total_transaksi' => $bookings->count(),
+            'per_lapangan' => $perField,
+            'rincian' => $bookings->map(fn ($b) => [
+                'id' => $b->id,
+                'kode_booking' => $b->kode_booking,
+                'lapangan' => $b->lapangan?->nama ?? '-',
+                'penyewa' => $b->user?->nama ?? '-',
+                'tanggal' => $b->tanggal?->toDateString(),
+                'jam' => substr($b->jam_mulai, 0, 5).' - '.substr($b->jam_selesai, 0, 5),
+                'status' => $b->status,
+                'total_biaya' => (float) $b->total_biaya,
+            ])->values(),
+        ], 'Rekap pendapatan berhasil diambil');
     }
 
-    public function bookings(Request $request): JsonResponse
+    /**
+     * Unduh rekap pendapatan sebagai file PDF sesuai filter yang dipilih.
+     */
+    public function export(Request $request): Response
     {
-        $query = Booking::with(['user', 'lapangan']);
+        $bookings = $this->query($request);
+        AuditLogService::log('ekspor');
 
-        if ($request->filled('status')) {
-            $query->where('status', $request->input('status'));
-        }
-        if ($request->filled('start_date')) {
-            $query->whereDate('booking_date', '>=', $request->input('start_date'));
-        }
-        if ($request->filled('end_date')) {
-            $query->whereDate('booking_date', '<=', $request->input('end_date'));
-        }
-        if ($request->filled('field_id')) {
-            $query->where('lapangan_id', $request->input('field_id'));
-        }
+        $total = (float) $bookings->sum('total_biaya');
 
-        $bookings = $query->latest('booking_date')->get();
+        $periode = ($request->input('start_date') || $request->input('end_date'))
+            ? ($request->input('start_date') ?: '...').' s/d '.($request->input('end_date') ?: '...')
+            : 'Semua periode';
 
-        return ApiResponse::success([
-            'total_bookings' => $bookings->count(),
-            'bookings' => $bookings,
-        ], 'Laporan booking berhasil diambil');
-    }
+        $lapanganFilter = $request->filled('lapangan_id')
+            ? ($bookings->first()?->lapangan?->nama ?? '-')
+            : 'Semua lapangan';
 
-    public function fieldUsage(): JsonResponse
-    {
-        $fields = Lapangan::withCount(['bookings' => fn ($q) => $q->whereIn('status', [BookingStatus::Paid, BookingStatus::Confirmed, BookingStatus::Completed])])
-            ->get();
-
-        $usage = $fields->map(fn ($f) => [
-            'id' => $f->id,
-            'name' => $f->name,
-            'total_bookings' => $f->bookings_count,
-            'status' => $f->status->value,
+        $pdf = Pdf::loadView('reports.pendapatan', [
+            'bookings' => $bookings->values(),
+            'total' => $total,
+            'periode' => $periode,
+            'lapanganFilter' => $lapanganFilter,
         ]);
 
-        return ApiResponse::success($usage, 'Laporan utilitas lapangan berhasil diambil');
+        return $pdf->download('rekap-pendapatan-'.now()->format('Ymd-His').'.pdf');
     }
 }
